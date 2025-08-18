@@ -277,12 +277,6 @@ python rpkit.py serverprops --url https://host/pack/abcd...40hex.zip --sha1 abcd
 
 ---
 
-## License
-
-Add the license you prefer for your repository (e.g., MIT).
-
----
-
 ## Changelog
 
 **2.1.0**
