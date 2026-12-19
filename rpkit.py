@@ -31,7 +31,6 @@ import os
 import re
 import sys
 import tempfile
-import textwrap
 import uuid
 import zipfile
 from dataclasses import dataclass, field
@@ -115,20 +114,36 @@ def read_pack_mcmeta(zf: zipfile.ZipFile) -> Tuple[Optional[dict], Optional[str]
         return None, None
 
 def write_pack_mcmeta_in_zip(src_zip_path: str, dest_zip_path: str, new_mcmeta: dict) -> None:
+    """Copy src to dest with pack.mcmeta replaced.
+
+    Writes to a temp file next to dest and renames it into place, so dest may be
+    the same path as src (in-place edit) without truncating the input first.
+    """
     ensure_zip(src_zip_path)
-    with zipfile.ZipFile(src_zip_path, "r") as zin, \
-         zipfile.ZipFile(dest_zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zout:
-        wrote_mcmeta = False
-        for info in zin.infolist():
-            if info.is_dir():
-                continue
-            data = zin.read(info.filename)
-            if info.filename == "pack.mcmeta":
-                data = (json.dumps(new_mcmeta, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-                wrote_mcmeta = True
-            zout.writestr(info.filename, data)
-        if not wrote_mcmeta:
-            zout.writestr("pack.mcmeta", (json.dumps(new_mcmeta, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+    mcmeta_bytes = (json.dumps(new_mcmeta, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    dest_dir = os.path.dirname(os.path.abspath(dest_zip_path))
+    fd, tmp = tempfile.mkstemp(suffix=".zip", dir=dest_dir)
+    os.close(fd)
+    try:
+        with zipfile.ZipFile(src_zip_path, "r") as zin, \
+             zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+            written = set()
+            for info in zin.infolist():
+                if info.is_dir() or info.filename in written:
+                    continue
+                if info.filename == "pack.mcmeta":
+                    data = mcmeta_bytes
+                else:
+                    data = zin.read(info.filename)
+                zout.writestr(info.filename, data)
+                written.add(info.filename)
+            if "pack.mcmeta" not in written:
+                zout.writestr("pack.mcmeta", mcmeta_bytes)
+        os.replace(tmp, dest_zip_path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
 
 # --- Analyze / metadata ------------------------------------------------------
 
@@ -149,7 +164,13 @@ PACK_FORMAT_TO_MC = {
     15: "1.20 – 1.20.1",
     18: "1.20.2",
     22: "1.20.3 – 1.20.4",
-    26: "1.20.5 – 1.20.6",
+    32: "1.20.5 – 1.20.6",
+    34: "1.21 – 1.21.1",
+    42: "1.21.2 – 1.21.3",
+    46: "1.21.4",
+    55: "1.21.5",
+    63: "1.21.6",
+    64: "1.21.7 – 1.21.8",
     # Note: newer versions may use higher numbers; unknowns will show as "unknown".
 }
 
@@ -300,14 +321,15 @@ def edit_mcmeta(src: str, out: str, set_desc: Optional[str], set_fmt: Optional[i
 
     dest = out or src
     if dest == "-" or dest.lower() == "stdout":
-        fd, tmp = tempfile.mkstemp(suffix=".zip"); os.close(fd)
+        fd, tmp = tempfile.mkstemp(suffix=".zip")
+        os.close(fd)
         write_pack_mcmeta_in_zip(src, tmp, mc)
         with open(tmp, "rb") as f:
             sys.stdout.buffer.write(f.read())
         os.remove(tmp)
         return
 
-    write_pack_mcmeta_in_zip(src, dest)
+    write_pack_mcmeta_in_zip(src, dest, mc)
     print(ASCII_BANNER)
     print("✔ pack.mcmeta updated")
     print(hr())
@@ -320,6 +342,9 @@ def merge_packs(paths: List[str], out: str, priority: str, log_path: Optional[st
         die("merge requires at least two input packs")
     for p in paths:
         ensure_zip(p)
+    out_abs = os.path.abspath(out)
+    if any(os.path.abspath(p) == out_abs for p in paths):
+        die(f"Output {out} is also an input pack; choose a different --output.")
 
     first_wins = (priority == "first-wins")
     seen: Dict[str, str] = {}
@@ -346,6 +371,9 @@ def merge_packs(paths: List[str], out: str, priority: str, log_path: Optional[st
 
     with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zout:
         zout.writestr("pack.mcmeta", (json.dumps(merged_mc, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+        # Visit packs in precedence order so the first copy of a path written is
+        # the winner; later copies are logged as conflicts and skipped (no
+        # duplicate entries in the output zip).
         ordered = paths if first_wins else list(reversed(paths))
         for src in ordered:
             with zipfile.ZipFile(src, "r") as zin:
@@ -353,9 +381,9 @@ def merge_packs(paths: List[str], out: str, priority: str, log_path: Optional[st
                     if item.is_dir() or item.filename == "pack.mcmeta":
                         continue
                     if item.filename in seen:
-                        conflicts.append((item.filename, seen[item.filename], src))
-                        if first_wins:
-                            continue
+                        if seen[item.filename] != src:
+                            conflicts.append((item.filename, seen[item.filename], src))
+                        continue
                     data = zin.read(item.filename)
                     zout.writestr(item.filename, data)
                     seen[item.filename] = src
@@ -383,9 +411,7 @@ def merge_packs(paths: List[str], out: str, priority: str, log_path: Optional[st
     if conflicts:
         print(hr())
         print("Conflicts (winner shown by precedence):")
-        for fname, a, b in conflicts:
-            winner = a if first_wins else b
-            loser = b if first_wins else a
+        for fname, winner, loser in conflicts:
             print(f"  • {fname} ← {os.path.basename(winner)} over {os.path.basename(loser)}")
     print(hr())
 
@@ -398,8 +424,8 @@ def merge_packs(paths: List[str], out: str, priority: str, log_path: Optional[st
             "files": info.file_count,
             "namespaces": info.assets_dirs,
             "conflicts": [
-                {"file": f, "winner": (a if first_wins else b), "loser": (b if first_wins else a)}
-                for (f, a, b) in conflicts
+                {"file": f, "winner": winner, "loser": loser}
+                for (f, winner, loser) in conflicts
             ],
         }
         with open(log_path, "w", encoding="utf-8") as f:
@@ -450,9 +476,10 @@ def gh_upload_release_asset(zip_path: str, owner: str, repo: str, tag: str, asse
     base = f"https://api.github.com/repos/{owner}/{repo}"
 
     # 1) get or create release
-    r = requests.get(f"{base}/releases/tags/{tag}", headers=headers)
+    r = requests.get(f"{base}/releases/tags/{tag}", headers=headers, timeout=60)
     if r.status_code == 404:
-        r = requests.post(f"{base}/releases", headers=headers, json={"tag_name": tag, "name": tag, "prerelease": False})
+        r = requests.post(f"{base}/releases", headers=headers, json={"tag_name": tag, "name": tag, "prerelease": False},
+                          timeout=60)
     if r.status_code >= 300:
         die(f"GitHub: create/get release failed: HTTP {r.status_code}\n{r.text}")
     rel = r.json()
@@ -461,18 +488,18 @@ def gh_upload_release_asset(zip_path: str, owner: str, repo: str, tag: str, asse
     # 2) upload asset (replace if exists)
     name = asset_name or os.path.basename(zip_path)
     # delete if already exists
-    assets_resp = requests.get(f"{base}/releases/{rel_id}/assets", headers=headers)
+    assets_resp = requests.get(f"{base}/releases/{rel_id}/assets", headers=headers, timeout=60)
     if assets_resp.status_code == 200:
         for a in assets_resp.json():
             if a.get("name") == name:
-                requests.delete(f"{base}/releases/assets/{a['id']}", headers=headers)
+                requests.delete(f"{base}/releases/assets/{a['id']}", headers=headers, timeout=60)
                 break
 
     upload_url = f"https://uploads.github.com/repos/{owner}/{repo}/releases/{rel_id}/assets"
     params = {"name": name}
     with open(zip_path, "rb") as fp:
         up = requests.post(upload_url, headers={**headers, "Content-Type": "application/zip"},
-                           params=params, data=fp.read())
+                           params=params, data=fp.read(), timeout=600)
     if up.status_code >= 300:
         die(f"GitHub: upload asset failed: HTTP {up.status_code}\n{up.text}")
     asset = up.json()
