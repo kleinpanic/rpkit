@@ -1,5 +1,7 @@
 # rpkit — Resource Pack CLI (v2.1.0)
 
+[![CI](https://github.com/kleinpanic/rpkit/actions/workflows/ci.yml/badge.svg)](https://github.com/kleinpanic/rpkit/actions/workflows/ci.yml)
+
 A single-file Python tool to **analyze**, **edit**, **merge**, and **publish** Minecraft **Resource Packs**, then print a ready-to-paste `server.properties` snippet:
 
 ```
@@ -29,9 +31,9 @@ It also surfaces `pack.mcmeta` details (including `supported_formats` and extra 
 
 ## Requirements
 
-- Python **3.8+**
+- Python **3.9+** (tested in CI on 3.9 and 3.13)
 - Standard library only, **except** for GitHub uploads:
-  - `requests` → `python -m pip install requests`
+  - `requests` → `python -m pip install requests` (or install the `upload` extra, below)
 
 **GitHub auth (for uploads)**
 
@@ -47,14 +49,21 @@ export GH_TOKEN=ghp_your_token_here
 
 ## Installation
 
-This is a single file. Save as `rpkit.py` and make it executable:
+It's still a single file, so you can just run it:
 
 ```bash
-chmod +x rpkit.py
 python rpkit.py --version
 ```
 
-(Only if you’ll use GitHub upload: `python -m pip install requests`.)
+Or install it so `rpkit` is on your `PATH` (from a clone of this repo):
+
+```bash
+python -m pip install .            # core commands
+python -m pip install ".[upload]"  # + requests, for upload-github
+rpkit --version
+```
+
+The examples below use `python rpkit.py`; with the install, `rpkit` works the same.
 
 ---
 
@@ -142,7 +151,8 @@ Rewrite `pack.mcmeta` in the ZIP (in-place unless `--output` is given).
   - Values are JSON-parsed when possible. Examples:
     - `--set pack.contact.discord='"@name"'`
     - `--set pack.license='"CC-BY-4.0"'`
-    - `--set pack.custom={"foo":123}`
+    - `--set 'pack.custom={"foo":123}'`
+- The rewrite goes to a temp file first and is then moved into place, so an in-place edit never leaves a half-written ZIP.
 
 ---
 
@@ -153,6 +163,9 @@ Combine multiple packs into one **merged.zip**.
 - Conflict precedence via `--priority`:
   - `first-wins` (default): earlier packs override later ones
   - `last-wins`: later packs override earlier ones
+  - Each path is written once; every overridden copy is listed as a conflict (winner and loser).
+- Input `pack.mcmeta` files are not copied; directory entries are skipped.
+- `--output` must not be one of the input packs (rpkit refuses rather than overwrite it).
 - New `pack.mcmeta` is created:
   - `pack_format`: highest across inputs (or override with `--pack-format`; default fallback `22`)
   - `description`: from `--description`/`--name` or `"Merged resource pack"`
@@ -172,7 +185,7 @@ Print the pack’s SHA‑1 (40 lowercase hex).
 ---
 
 ### `id --url <resource-pack URL>`
-Print a stable **UUIDv5(URL)**. If you don’t set `resource-pack-id`, the server derives it from the **URL**; this mirrors that behavior.
+Print a stable **UUIDv5** of the URL (`uuid5(NAMESPACE_URL, url)`). The same URL always gives the same ID, and `serverprops` / `upload-github` print it as an explicit `resource-pack-id=` line, so the server uses this value rather than deriving its own.
 
 ---
 
@@ -195,6 +208,7 @@ Upload the ZIP as a **GitHub Release asset** and print the `server.properties` s
 - If the release tag doesn’t exist, one is **created**.
 - If an asset with the same name exists, it is **replaced**.
 - Requires `GITHUB_TOKEN` or `GH_TOKEN` (with **repo** scope).
+- Network calls time out (60 s for API calls, 600 s for the upload) instead of hanging.
 
 **Example**
 ```bash
@@ -226,9 +240,15 @@ python rpkit.py upload-github merged.zip \
 | 15 | 1.20 – 1.20.1 |
 | 18 | 1.20.2 |
 | 22 | 1.20.3 – 1.20.4 |
-| 26 | 1.20.5 – 1.20.6 |
+| 32 | 1.20.5 – 1.20.6 |
+| 34 | 1.21 – 1.21.1 |
+| 42 | 1.21.2 – 1.21.3 |
+| 46 | 1.21.4 |
+| 55 | 1.21.5 |
+| 63 | 1.21.6 |
+| 64 | 1.21.7 – 1.21.8 |
 
-> Treat this as guidance, not a guarantee. Mojang may bump formats in newer releases.
+> Treat this as guidance, not a guarantee. Formats not in the table show as `pf=<n>?`. Newer releases (1.21.9+) describe formats as `major.minor` and may not map cleanly.
 
 ---
 
@@ -277,7 +297,32 @@ python rpkit.py serverprops --url https://host/pack/abcd...40hex.zip --sha1 abcd
 
 ---
 
+## Development
+
+```bash
+python -m pip install ".[dev]"
+ruff check .
+python -m pytest -q
+```
+
+The tests build tiny resource packs in a temp dir and run `analyze`, `edit`, `merge`, `sha1`, `id` and `serverprops` on them. They never call GitHub; `upload-github` is not exercised in tests or CI.
+
+---
+
+## License
+
+MIT — see [LICENSE](LICENSE).
+
+---
+
 ## Changelog
+
+**Unreleased**
+- Fix `edit` crashing (`write_pack_mcmeta_in_zip` was called without the new mcmeta) and make in-place edits safe.
+- Fix `merge --priority last-wins`: it wrote duplicate ZIP entries and the earlier pack actually won. Each path is now written once by the right pack.
+- `merge` refuses to write over one of its inputs.
+- Fix the `pack_format` table (1.20.5–1.20.6 is 32, not 26) and add formats through 1.21.8.
+- Timeouts on GitHub API calls; `pyproject.toml` (`rpkit` entry point, `upload` extra), ruff + pytest CI, Dependabot.
 
 **2.1.0**
 - GitHub Release upload command.

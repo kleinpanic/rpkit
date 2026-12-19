@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rpkit"
+version = "2.1.0"
+description = "Minecraft resource pack toolkit: analyze, edit, merge, publish to GitHub Releases, print server.properties"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.9"
+dependencies = []
+
+[project.optional-dependencies]
+upload = ["requests>=2.31"]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+rpkit = "rpkit:main"
+
+[tool.setuptools]
+py-modules = ["rpkit"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
