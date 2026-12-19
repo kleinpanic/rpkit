@@ -31,7 +31,7 @@ It also surfaces `pack.mcmeta` details (including `supported_formats` and extra 
 
 ## Requirements
 
-- Python **3.9+** (tested in CI on 3.9 and 3.13)
+- Python **3.10+** (tested in CI on 3.10 and 3.13)
 - Standard library only, **except** for GitHub uploads:
   - `requests` → `python -m pip install requests` (or install the `upload` extra, below)
 
